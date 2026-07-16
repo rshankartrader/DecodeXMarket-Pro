@@ -435,7 +435,10 @@ const AuthPage = ({ onAuthSuccess, initialMode = 'login' }: { onAuthSuccess: () 
       } else if (errCode === 'auth/operation-not-allowed' || errMsg.includes('auth/operation-not-allowed')) {
         setError("Operation Not Allowed: Google Sign-In is not enabled. Please open the Firebase Console, go to 'Authentication' > 'Sign-in method', and enable the Google provider.");
       } else if (errCode === 'auth/network-request-failed' || errMsg.includes('auth/network-request-failed')) {
-        setError(`Network error: This usually happens if the domain '${window.location.hostname}' is not added to 'Authorized Domains' in the Firebase Console. Please check settings.`);
+        setError(`Google Sign-In Blocked (Network Error): Firebase could not complete the popup flow. This usually occurs because:
+1. THE DOMAIN IS NOT WHITELISTED: Please open the Firebase Console, navigate to 'Authentication' > 'Settings' > 'Authorized Domains', and make sure '${window.location.hostname}' is added to the list.
+2. SAFARI / IOS TRACKING BLOCK: Safari's "Prevent Cross-Site Tracking" blocks the Firebase popup. To resolve this, go to iOS Settings > Safari and turn off "Prevent Cross-Site Tracking", use Google Chrome, or log in with your Email & Password.
+3. AD-BLOCKER: Brave Shields or adblockers can block Google Auth. Try turning them off for this site.`);
       } else if (errCode === 'auth/popup-closed-by-user' || errMsg.includes('auth/popup-closed-by-user')) {
         setError("Sign-in popup closed before completion. Please try again.");
       } else if (errCode === 'auth/invalid-credential' || errMsg.includes('auth/invalid-credential')) {

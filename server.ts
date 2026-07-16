@@ -102,6 +102,30 @@ try {
   console.error("[Firebase] Initialization failed:", error);
 }
 
+// Server-side memory cache to protect the Gemini API Free Tier from 15 RPM/TPM rate limits
+interface CacheEntry {
+  data: any;
+  expiry: number;
+}
+const geminiCache = new Map<string, CacheEntry>();
+
+function getGeminiCache(key: string): any | null {
+  const entry = geminiCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiry) {
+    geminiCache.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+
+function setGeminiCache(key: string, data: any, ttlMs: number) {
+  geminiCache.set(key, {
+    data,
+    expiry: Date.now() + ttlMs
+  });
+}
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
@@ -1102,6 +1126,13 @@ async function startServer() {
       return res.json({ analysis: "No transits provided for analysis." });
     }
 
+    const cacheKey = `transits-analyze-${JSON.stringify(transits)}`;
+    const cached = getGeminiCache(cacheKey);
+    if (cached) {
+      console.log("[Cache Hit] Returning cached planetary transits analysis.");
+      return res.json(cached);
+    }
+
     const buildLocalReport = () => {
       const transitsSlice = transits.slice(0, 5);
       const listItems = transitsSlice.map((t: any, idx: number) => {
@@ -1176,233 +1207,13 @@ Format strictly using clean markdown headers, bullets, and bold text. Keep it fo
       });
 
       const analysisText = response.text || "Failed to generate market analysis. Please try again.";
-      res.json({ analysis: analysisText });
+      const responseData = { analysis: analysisText };
+      setGeminiCache(cacheKey, responseData, 4 * 60 * 60 * 1000); // 4 hours cache
+      res.json(responseData);
 
     } catch (err: any) {
       console.error("[Gemini Analysis Error]:", err);
       res.json({ analysis: buildLocalReport(), isFallback: true });
-    }
-  });
-
-  // Gemini AI Analysis for Today's Cosmic Windows
-  app.post("/api/cosmic-windows/analyze", async (req, res) => {
-    const { cosmicWindows } = req.body;
-    if (!cosmicWindows) {
-      return res.status(400).json({ error: "No cosmic windows data provided." });
-    }
-
-    const buildLocalReport = () => {
-      const activeWindowsCount = 
-        (cosmicWindows.activeMoonAlignment ? 1 : 0) +
-        (cosmicWindows.activeMercAlignment ? 1 : 0) +
-        (cosmicWindows.activePanchak ? 1 : 0) +
-        (cosmicWindows.activeAmavasya ? 1 : 0) +
-        (cosmicWindows.activeRetrogrades?.length || 0) +
-        (cosmicWindows.activeIngress ? 1 : 0) +
-        (cosmicWindows.activeAspect ? 1 : 0);
-
-      let niftyScore = 0; // positive = bullish, negative = bearish
-      let goldScore = 0;
-      let summaryParts = [];
-
-      if (cosmicWindows.activeMoonAlignment) {
-        summaryParts.push(`Lunar alignment active: Moon Cycle aspect is at ${cosmicWindows.activeMoonAlignment.degree}.`);
-        niftyScore += 1;
-        goldScore += 1;
-      }
-      if (cosmicWindows.activeMercAlignment) {
-        summaryParts.push(`Mercury cycle active: alignment at ${cosmicWindows.activeMercAlignment.degree}. This is a key technical turn window.`);
-        niftyScore -= 1;
-      }
-      if (cosmicWindows.activePanchak) {
-        summaryParts.push(`Panchak Zone is active (${cosmicWindows.activePanchak.name}), signaling heightened trend-exhaustion and reversal risk.`);
-        niftyScore -= 2;
-        goldScore += 1;
-      }
-      if (cosmicWindows.activeAmavasya) {
-        summaryParts.push("Amavasya (New Moon) Reversal Window is active today, injecting cyclical volatility and short-term capital resets.");
-        niftyScore -= 1;
-        goldScore += 2;
-      }
-      if (cosmicWindows.activeRetrogrades && cosmicWindows.activeRetrogrades.length > 0) {
-        const names = cosmicWindows.activeRetrogrades.map((r: any) => r.planet).join(", ");
-        summaryParts.push(`Planetary retrogrades active: ${names}. This slows down direct economic momentum and creates market noise.`);
-        niftyScore -= 1;
-        goldScore += 1;
-      }
-      if (cosmicWindows.activeIngress) {
-        summaryParts.push(`Planetary Ingress active: ${cosmicWindows.activeIngress.planet} enters ${cosmicWindows.activeIngress.sign}, influencing major sectoral capital flows.`);
-        niftyScore += 1;
-      }
-      if (cosmicWindows.activeAspect) {
-        summaryParts.push(`A dynamic aspect is active: ${cosmicWindows.activeAspect.planet1} ${cosmicWindows.activeAspect.aspectType} ${cosmicWindows.activeAspect.planet2}.`);
-        goldScore += 1;
-      }
-
-      if (summaryParts.length === 0) {
-        summaryParts.push("No major celestial triggers are active today. The cosmic grid is in a neutral state, supporting steady consolidation.");
-      }
-
-      // 1. TODAY'S COSMIC WINDOWS INTERPRETATION (short text)
-      const todayInterpretation = summaryParts.length > 0 
-        ? `Today's market dynamics are shaped by ${summaryParts.length} active celestial alignment(s). ` +
-          (cosmicWindows.activePanchak || cosmicWindows.activeAmavasya 
-            ? "Reversal pressures are currently elevated due to active Panchak/Amavasya structures, necessitating conservative position sizing." 
-            : "The current grid is moderately supportive of established intraday trends, guided by minor lunar/mercury alignments.")
-        : "The cosmic grid is completely quiet today, leading to neutral consolidations and low-volatility sideways range play.";
-
-      // 2. UPCOMING INGRESSES INTERPRETATION (short text)
-      let upcomingIngressInterpretation = "No major upcoming planetary sign entries detected in the immediate forecast window.";
-      if (cosmicWindows.upcomingIngresses && cosmicWindows.upcomingIngresses.length > 0) {
-        const ingressesText = cosmicWindows.upcomingIngresses.map((ing: any) => 
-          `**${ing.planet}** entering **${ing.sign}** on *${ing.date}* (${ing.marketImpact || "Sector rotation"})`
-        ).join(", ");
-        upcomingIngressInterpretation = `The near-term pipeline contains major sector-shifting ingresses: ${ingressesText}. Expect capital re-allocation across thematic indices as these transit dates approach.`;
-      }
-
-      // 3. UPCOMING TRANSITS INTERPRETATION (short text)
-      let upcomingTransitInterpretation = "No major upcoming transit aspects identified in the near-term ephemeris.";
-      if (cosmicWindows.upcomingAspects && cosmicWindows.upcomingAspects.length > 0) {
-        const transitsText = cosmicWindows.upcomingAspects.map((asp: any) => 
-          `**${asp.planet1}** ${asp.aspectType || "aspecting"} **${asp.planet2}** on *${asp.date}* (${asp.interpretation || "Trend shift"})`
-        ).join(", ");
-        upcomingTransitInterpretation = `Watch key incoming planetary alignments for exact intraday cycle turns: ${transitsText}. These geometric aspects represent high-probability support/resistance breakout levels.`;
-      }
-
-      // Derive final biases based on scores
-      const niftyBias = niftyScore > 0 ? "BULLISH" : niftyScore < -1 ? "BEARISH" : niftyScore === 0 ? "NEUTRAL" : "VOLATILE";
-      const goldBias = goldScore > 1 ? "BULLISH" : goldScore < 0 ? "BEARISH" : goldScore === 0 ? "NEUTRAL" : "VOLATILE";
-
-      const reply = `### 🌌 Today's Cosmic Windows Interpretation
-${todayInterpretation}
-
-### ☄️ Upcoming Ingresses Interpretation
-${upcomingIngressInterpretation}
-
-### ☉ Upcoming Transits & Aspects Interpretation
-${upcomingTransitInterpretation}
-
----
-
-### 📊 Astro-Financial Market Bias
-
-#### 🇮🇳 Nifty 50: **${niftyBias}**
-Outlook: **${niftyBias}**. ${
-        niftyBias === "BULLISH" ? "Positive planetary ingress dates and supportive moon cycle coordinates favor short-term upward continuation." :
-        niftyBias === "BEARISH" ? "Active Panchak/Amavasya structures suggest extreme trend-exhaustion. Keep tight stop-losses on long positions as reversal risks are highly elevated." :
-        niftyBias === "VOLATILE" ? "The convergence of competing lunar and retrograde forces suggests dynamic, two-sided intraday volatility." :
-        "Quiet solar alignments suggest quiet consolidation and standard range-bound action."
-      }
-
-#### 🟡 Gold (XAU/USD): **${goldBias}**
-Outlook: **${goldBias}**. ${
-        goldBias === "BULLISH" ? "As the metal of the Sun, Gold is highly favored today. Increased safe-haven seeking during volatile retrogrades/Panchak cycles supports steady accumulation." :
-        goldBias === "BEARISH" ? "Lack of positive solar-venus aspects could lead to short-term profit-taking and technical consolidations." :
-        "Gold prices are expected to remain tightly bound within existing geometric support levels, waiting for the next solar cycle ingress."
-      }
-
-*Disclaimer: Astro-analytical forecasts are for educational cycle tracking purposes. Always cross-verify celestial projections with local volume profile and order block indicators.*`;
-
-      return {
-        reply,
-        niftyBias,
-        goldBias,
-        isFallback: true
-      };
-    };
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      console.warn("[Cosmic Windows Proxy] GEMINI_API_KEY missing. Seamlessly falling back to local cosmic analysis.");
-      return res.json(buildLocalReport());
-    }
-
-    try {
-      const ai = new GoogleGenAI({
-        apiKey: apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          }
-        }
-      });
-
-      const prompt = `You are "Astro AI", an elite-level Financial Astrologer, Gann cycle expert, and Technical Market Analyst.
-Your role is to analyze today's active cosmic windows, upcoming planetary sign ingresses, and upcoming transit aspects, and provide a professional-grade financial astrology market outlook.
-
-Here is today's active cosmic windows and upcoming celestial event dataset:
-${JSON.stringify(cosmicWindows, null, 2)}
-
-You MUST formulate highly specific, concise, and scannable short text interpretations for:
-1. Today's active cosmic windows (including active moon/mercury alignments, active panchak, amavasya, active retrogrades, active ingress, or active aspect).
-2. Upcoming ingresses (interpreting the upcomingIngresses list in short texts).
-3. Upcoming transits & aspects (interpreting the upcomingAspects list in short texts).
-
-Output your response in a beautiful, structured markdown format inside the "reply" key. Use exactly these main headers:
-- "### 🌌 Today's Cosmic Windows Interpretation" (short, powerful paragraph)
-- "### ☄️ Upcoming Ingresses Interpretation" (short, powerful paragraph)
-- "### ☉ Upcoming Transits & Aspects Interpretation" (short, powerful paragraph)
-- "### 📊 Astro-Financial Market Bias" (followed by biases and descriptions for Nifty 50 and Gold)
-
-Your markdown MUST be highly professional, with no flowery or overly dramatic text. Keep all interpretations of ingresses and transits as short and scannable paragraphs.
-
-Output your analysis in a valid JSON structure with exactly these keys:
-   - "reply": (string, beautifully structured markdown with the headers and short interpretations)
-   - "niftyBias": "BULLISH" | "BEARISH" | "NEUTRAL" | "VOLATILE"
-   - "goldBias": "BULLISH" | "BEARISH" | "NEUTRAL" | "VOLATILE"
-
-Make sure your output is valid JSON and only returns JSON. Do not include introductory text outside the JSON.`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: {
-                type: Type.STRING,
-                description: "highly detailed and beautifully structured markdown containing headers, list items, and clear bias rationale",
-              },
-              niftyBias: {
-                type: Type.STRING,
-                description: "The market bias for Nifty 50. Must be BULLISH, BEARISH, NEUTRAL, or VOLATILE",
-              },
-              goldBias: {
-                type: Type.STRING,
-                description: "The market bias for Gold. Must be BULLISH, BEARISH, NEUTRAL, or VOLATILE",
-              },
-            },
-            required: ["reply", "niftyBias", "goldBias"],
-          },
-        }
-      });
-
-      const resultText = response.text || "{}";
-      let parsed = { reply: "", niftyBias: "NEUTRAL", goldBias: "NEUTRAL" };
-      try {
-        parsed = JSON.parse(resultText);
-      } catch (parseErr) {
-        console.warn("[Cosmic Windows] Failed to parse JSON directly, extracting code block...", parseErr);
-        const match = resultText.match(/\{[\s\S]*\}/);
-        if (match) {
-          parsed = JSON.parse(match[0]);
-        } else {
-          throw new Error("Unable to parse JSON from Gemini response.");
-        }
-      }
-
-      res.json({
-        reply: parsed.reply || buildLocalReport().reply,
-        niftyBias: parsed.niftyBias || "NEUTRAL",
-        goldBias: parsed.goldBias || "NEUTRAL",
-        isFallback: false
-      });
-
-    } catch (err: any) {
-      console.warn("[Cosmic Windows API] Switched to local report fallback.");
-      res.json(buildLocalReport());
     }
   });
 
@@ -1411,6 +1222,13 @@ Make sure your output is valid JSON and only returns JSON. Do not include introd
     const { transits } = req.body;
     if (!transits || !Array.isArray(transits) || transits.length === 0) {
       return res.json({ transits: [] });
+    }
+
+    const cacheKey = `transits-enrich-${JSON.stringify(transits)}`;
+    const cached = getGeminiCache(cacheKey);
+    if (cached) {
+      console.log("[Cache Hit] Returning cached planetary transits enrichment.");
+      return res.json(cached);
     }
 
     const runFallbackEnrichment = () => {
@@ -1544,7 +1362,9 @@ Return ONLY a valid JSON array matching the structure described. Do not wrap in 
         }
       });
 
-      res.json({ transits: mergedTransits });
+      const responseData = { transits: mergedTransits };
+      setGeminiCache(cacheKey, responseData, 12 * 60 * 60 * 1000); // 12 hours cache
+      res.json(responseData);
 
     } catch (err: any) {
       console.warn("[Gemini Transit Enrichment API] Fallback active due to rate limits or offline status.");
@@ -1561,6 +1381,13 @@ Return ONLY a valid JSON array matching the structure described. Do not wrap in 
     const { ingressEvents } = req.body;
     if (!ingressEvents || !Array.isArray(ingressEvents) || ingressEvents.length === 0) {
       return res.json({ ingressEvents: [] });
+    }
+
+    const cacheKey = `ingress-enrich-${JSON.stringify(ingressEvents)}`;
+    const cached = getGeminiCache(cacheKey);
+    if (cached) {
+      console.log("[Cache Hit] Returning cached planetary ingress enrichment.");
+      return res.json(cached);
     }
 
     const runFallbackEnrichment = () => {
@@ -1667,7 +1494,9 @@ Return ONLY a valid JSON array matching the structure described. Do not wrap in 
         return original;
       });
 
-      res.json({ ingressEvents: mergedEvents });
+      const responseData = { ingressEvents: mergedEvents };
+      setGeminiCache(cacheKey, responseData, 12 * 60 * 60 * 1000); // 12 hours cache
+      res.json(responseData);
 
     } catch (err: any) {
       console.warn("[Gemini Ingress Enrichment API] Fallback active.");
@@ -1955,6 +1784,13 @@ Core Directives:
       return res.status(400).json({ error: "Missing cosmicWindows payload in request body." });
     }
 
+    const cacheKey = `cosmic-windows-analyze-${JSON.stringify(cosmicWindows)}`;
+    const cached = getGeminiCache(cacheKey);
+    if (cached) {
+      console.log("[Cache Hit] Returning cached cosmic windows analysis.");
+      return res.json(cached);
+    }
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       console.warn("[Cosmic Windows] GEMINI_API_KEY missing. Cannot proceed with Gemini query.");
@@ -2005,6 +1841,31 @@ To enable Astro AI to analyze today's cosmic windows, transits, retrogrades, and
       const activeAspect = cosmicWindows.activeAspect 
         ? `Active Aspect: ${cosmicWindows.activeAspect.planet1} ${cosmicWindows.activeAspect.aspectType} ${cosmicWindows.activeAspect.planet2}` : "No active aspects";
 
+      // Upcoming Cycles & Next Alignments
+      const nextMoon = cosmicWindows.nextMoonAlignment 
+        ? `Next Moon Alignment: degree ${cosmicWindows.nextMoonAlignment.degree} on ${cosmicWindows.nextMoonAlignment.date}` : "No upcoming moon alignment scheduled";
+      const nextMerc = cosmicWindows.nextMercAlignment 
+        ? `Next Mercury Alignment: degree ${cosmicWindows.nextMercAlignment.degree} on ${cosmicWindows.nextMercAlignment.date}` : "No upcoming mercury alignment scheduled";
+      const nextPanchak = cosmicWindows.nextPanchak 
+        ? `Next Panchak Zone: ${cosmicWindows.nextPanchak.name} starting ${cosmicWindows.nextPanchak.start}` : "No upcoming Panchak scheduled";
+      const nextAmavasya = cosmicWindows.nextAmavasya 
+        ? `Next Amavasya Reversal: on ${cosmicWindows.nextAmavasya.date}` : "No upcoming Amavasya scheduled";
+      const nextRetrograde = cosmicWindows.nextRetrograde 
+        ? `Next Retrograde: ${cosmicWindows.nextRetrograde.planet} starting ${cosmicWindows.nextRetrograde.startDate}` : "No upcoming retrograde scheduled";
+      const nextIngress = cosmicWindows.nextIngress 
+        ? `Next Ingress: ${cosmicWindows.nextIngress.planet} entering ${cosmicWindows.nextIngress.sign} on ${cosmicWindows.nextIngress.date}` : "No upcoming ingress scheduled";
+      const nextAspect = cosmicWindows.nextAspect 
+        ? `Next Aspect: ${cosmicWindows.nextAspect.planet1} ${cosmicWindows.nextAspect.aspectType} ${cosmicWindows.nextAspect.planet2} on ${cosmicWindows.nextAspect.date}` : "No upcoming aspects scheduled";
+
+      // Multi-event pipelines
+      const upcomingIngressesStr = cosmicWindows.upcomingIngresses && cosmicWindows.upcomingIngresses.length > 0
+        ? cosmicWindows.upcomingIngresses.map((i: any) => `- **${i.planet}** entering **${i.sign}** on *${i.date}* (Sector Impact: ${i.marketImpact || "Sector rotation focus"})`).join("\n")
+        : "None scheduled in immediate window";
+
+      const upcomingAspectsStr = cosmicWindows.upcomingAspects && cosmicWindows.upcomingAspects.length > 0
+        ? cosmicWindows.upcomingAspects.map((a: any) => `- **${a.planet1}** ${a.aspectType || "aspecting"} **${a.planet2}** on *${a.date}* (Interpretation: ${a.interpretation || "Cyclical trend shift"})`).join("\n")
+        : "None scheduled in immediate window";
+
       const systemInstruction = `You are "Astro AI Cosmic Analyst", an elite-level Financial Astrologer and Gann Cycle Specialist.
 Your task is to analyze the active and upcoming astronomical cycles, transits, ingress dates, and planetary alignments provided by the user, and synthesize them into a highly professional, accurate, and concise daily market bias report.
 
@@ -2017,7 +1878,7 @@ Mandatory Directives:
 
       const prompt = `Today's date: ${currentDate}
 
-Active Celestial Alignments:
+Active Celestial Alignments (TODAY):
 - ${activeMoon}
 - ${activeMerc}
 - ${activePanchak}
@@ -2026,8 +1887,36 @@ Active Celestial Alignments:
 - ${activeIngress}
 - ${activeAspect}
 
+Upcoming Cycles & Next Alignments:
+- ${nextMoon}
+- ${nextMerc}
+- ${nextPanchak}
+- ${nextAmavasya}
+- ${nextRetrograde}
+- ${nextIngress}
+- ${nextAspect}
+
+Upcoming Planetary Ingress Pipeline (Next 3):
+${upcomingIngressesStr}
+
+Upcoming Transits & Major Aspects Pipeline (Next 3):
+${upcomingAspectsStr}
+
 Please perform a Google Search to get the current live or latest closing price for Nifty 50 and Gold (XAU/USD).
-Synthesize this search data with the celestial alignments above, and generate a concise markdown report. Include a section for Nifty 50 and a section for Gold, explaining how today's transits correlate with the live price action.`;
+Synthesize this search data with all of the provided active and upcoming cosmic window alignments above, and generate a cohesive, single, unified summarised report.
+
+Your report MUST contain exactly these four headers, structured as a single summarised result:
+### 🌌 Today's Cosmic Windows Interpretation
+[Provide a deep synthesis of today's active alignments and their immediate cyclical/reversal implications on market cycles, Gann price-time square coordinates, and intraday sentiment. Keep it extremely professional.]
+
+### ☄️ Upcoming Ingresses & Cycles Pipeline
+[Synthesize the upcoming planetary ingresses, sign entries, next cycle alignments, and describe how these shifting coordinates will trigger capital re-allocation across thematic sectors and indices in the near-term.]
+
+### ☉ Upcoming Transits & Major Aspects Outlook
+[Analyze the upcoming geocentric aspects and geometric alignments. Detail the exact incoming planetary triggers and high-probability cycle pivot dates where traders should expect critical support/resistance breakouts.]
+
+### 📊 Astro-Financial Market Bias & Targets
+[Present the current live or latest closing prices for Nifty 50 and Gold found via Google Search. Grounded on these live prices and the cosmic cycle forces combined, define clear short-term support, resistance, and price-time targets. Clearly specify the resulting Astro-Financial bias (BULLISH, BEARISH, NEUTRAL, or VOLATILE) and outlook for each asset.]`;
 
       const response = await ai.models.generateContent({
         model: "gemini-3.5-flash",
@@ -2041,7 +1930,7 @@ Synthesize this search data with the celestial alignments above, and generate a 
             properties: {
               reply: { 
                 type: Type.STRING, 
-                description: "Markdown formatted astrological analysis report, structured with headings. Must include today's live Nifty 50 and Gold prices found via Google Search." 
+                description: "The complete, cohesive, single unified summarised markdown report containing all 4 specified sections." 
               },
               niftyBias: { 
                 type: Type.STRING, 
@@ -2063,6 +1952,7 @@ Synthesize this search data with the celestial alignments above, and generate a 
       }
 
       const parsedData = JSON.parse(text.trim());
+      setGeminiCache(cacheKey, parsedData, 4 * 60 * 60 * 1000); // 4 hours cache
       res.json(parsedData);
 
     } catch (error: any) {
